@@ -291,6 +291,14 @@ void update_max_witness_index_from_opcode(Acir::Opcode const& opcode, AcirFormat
             [&](const Acir::Opcode::Call&) {
                 bb::assert_failure("acir_format::update_max_witness_index_from_opcode: Call opcode is not supported.");
             },
+            [&](const Acir::Opcode::PhaseBarrier& arg) {
+                for (const auto& witness : arg.commit_witnesses) {
+                    update_max_witness_index_from_witness(witness);
+                }
+                for (const auto& witness : arg.challenge_outputs) {
+                    update_max_witness_index_from_witness(witness);
+                }
+            },
         },
         opcode.value);
 }
@@ -330,6 +338,7 @@ AcirFormat circuit_serde_to_acir_format(Acir::Circuit const& circuit)
 
     AcirFormat af;
     af.num_acir_opcodes = static_cast<uint32_t>(circuit.opcodes.size());
+    af.num_phases = circuit.num_phases;
     af.public_inputs = join({
         transform::map(circuit.public_parameters.value,
                        [&](const Acir::Witness& e) {
@@ -371,6 +380,20 @@ AcirFormat circuit_serde_to_acir_format(Acir::Circuit const& circuit)
                 [&](const Acir::Opcode::BrilligCall&) {},
                 [&](const Acir::Opcode::Call&) {
                     bb::assert_failure("acir_format::circuit_serde_to_acir_format: Call opcode is not supported.");
+                },
+                [&](const Acir::Opcode::PhaseBarrier& arg) {
+                    PhaseBarrierConstraint constraint;
+                    constraint.phase_id = arg.phase_id;
+                    constraint.commit_witnesses.reserve(arg.commit_witnesses.size());
+                    for (const auto& w : arg.commit_witnesses) {
+                        constraint.commit_witnesses.push_back(w.value);
+                    }
+                    constraint.challenge_outputs.reserve(arg.challenge_outputs.size());
+                    for (const auto& w : arg.challenge_outputs) {
+                        constraint.challenge_outputs.push_back(w.value);
+                    }
+                    af.phase_barrier_constraints.push_back(constraint);
+                    af.original_opcode_indices.phase_barrier_constraints.push_back(i);
                 },
             },
             gate.value);

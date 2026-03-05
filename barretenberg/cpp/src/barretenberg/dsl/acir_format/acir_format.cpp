@@ -161,6 +161,18 @@ void build_constraints(Builder& builder, AcirFormat& constraints, const ProgramM
         }
     }
 
+    // Phase barriers: these don't generate circuit gates. They're metadata telling the prover
+    // to insert additional KZG commitment rounds into the Fiat-Shamir transcript before the
+    // standard Oink wire commitment rounds. We only need to record 0 gates for gate counting.
+    for (const auto& [constraint, opcode_idx] :
+         zip_view(constraints.phase_barrier_constraints,
+                  constraints.original_opcode_indices.phase_barrier_constraints)) {
+        // Phase barriers produce no circuit constraints — the commitment and challenge
+        // derivation happen in the prover/verifier, outside the constraint system.
+        static_cast<void>(constraint); // suppress unused variable warning
+        gate_counter.track_diff(constraints.gates_per_opcode, opcode_idx);
+    }
+
     // RecursionConstraints
     const bool is_hn_recursion_constraints = !constraints.hn_recursion_constraints.empty();
     HonkRecursionConstraintsOutput<Builder> output = create_recursion_constraints<Builder>(

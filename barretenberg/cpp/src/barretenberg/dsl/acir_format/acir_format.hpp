@@ -22,6 +22,7 @@
 #include "keccak_constraint.hpp"
 #include "logic_constraint.hpp"
 #include "multi_scalar_mul.hpp"
+#include "phase_barrier_constraint.hpp"
 #include "poseidon2_constraint.hpp"
 #include "range_constraint.hpp"
 #include "recursion_constraint.hpp"
@@ -61,6 +62,7 @@ struct AcirFormatOriginalOpcodeIndices {
     std::vector<size_t> big_quad_constraints;
     // Multiple opcode indices per block:
     std::vector<std::vector<size_t>> block_constraints;
+    std::vector<size_t> phase_barrier_constraints;
 
     friend bool operator==(AcirFormatOriginalOpcodeIndices const& lhs,
                            AcirFormatOriginalOpcodeIndices const& rhs) = default;
@@ -82,6 +84,7 @@ struct AcirFormatOriginalOpcodeIndices {
 struct AcirFormat {
     uint32_t max_witness_index = 0;
     uint32_t num_acir_opcodes;
+    uint32_t num_phases = 0; // Number of phase barriers; 0 means single-phase (legacy)
 
     std::vector<uint32_t> public_inputs;
 
@@ -104,6 +107,7 @@ struct AcirFormat {
     std::vector<QuadConstraint> quad_constraints;
     std::vector<BigQuadConstraint> big_quad_constraints;
     std::vector<BlockConstraint> block_constraints;
+    std::vector<PhaseBarrierConstraint> phase_barrier_constraints;
 
     // Number of gates added to the circuit per original opcode.
     // Has length equal to num_acir_opcodes.
