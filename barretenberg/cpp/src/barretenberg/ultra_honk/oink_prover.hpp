@@ -80,6 +80,7 @@ template <typename Flavor> class OinkProver {
     CommitmentKey commitment_key;
     typename Flavor::CommitmentLabels commitment_labels;
     void send_vk_hash_and_public_inputs();
+    void commit_to_phase_barriers();
     void commit_to_wires();
     void commit_to_lookup_counts_and_w4();
     void commit_to_logderiv_inverses();

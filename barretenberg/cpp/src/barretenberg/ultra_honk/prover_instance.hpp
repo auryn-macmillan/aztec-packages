@@ -50,6 +50,19 @@ template <typename Flavor_> class ProverInstance_ {
     std::vector<uint32_t> memory_read_records;
     std::vector<uint32_t> memory_write_records;
 
+    /// A phase barrier with resolved witness values (field elements instead of indices).
+    /// Created by resolving PhaseBarrierConstraint against the witness vector.
+    struct ResolvedPhaseBarrier {
+        uint32_t phase_id;
+        std::vector<FF> committed_values; // actual field values to commit to
+        size_t num_challenge_outputs;     // number of challenges to derive
+    };
+
+    /// Resolved phase barriers. Empty for single-phase circuits.
+    /// Set externally after construction via set_phase_barriers().
+    /// The OinkProver uses these to insert additional commitment rounds into the transcript.
+    std::vector<ResolvedPhaseBarrier> phase_barriers;
+
     size_t dyadic_size() const { return metadata.dyadic_size; }
     size_t log_dyadic_size() const { return numeric::get_msb(dyadic_size()); }
     size_t pub_inputs_offset() const { return metadata.pub_inputs_offset; }
@@ -68,6 +81,21 @@ template <typename Flavor_> class ProverInstance_ {
     Flavor::PrecomputedData get_precomputed()
     {
         return typename Flavor::PrecomputedData{ polynomials.get_precomputed(), metadata };
+    }
+
+    /// Set resolved phase barriers and update metadata accordingly.
+    /// Sets both num_phases and the packed per-phase challenge counts.
+    void set_phase_barriers(std::vector<ResolvedPhaseBarrier>&& barriers)
+    {
+        metadata.num_phases = barriers.size();
+        std::vector<size_t> counts;
+        counts.reserve(barriers.size());
+        for (const auto& b : barriers) {
+            counts.push_back(b.num_challenge_outputs);
+        }
+        metadata.phase_challenge_counts_packed =
+            barriers.empty() ? 0 : pack_phase_challenge_counts(counts);
+        phase_barriers = std::move(barriers);
     }
 
     ProverInstance_(Circuit& circuit);

@@ -50,6 +50,7 @@ template <typename Flavor> class OinkVerifier {
     typename Flavor::CommitmentLabels comm_labels;
     size_t num_public_inputs;
     void receive_vk_hash_and_public_inputs();
+    void receive_phase_barrier_commitments();
     void receive_wire_commitments();
     void receive_lookup_counts_and_w4_commitments();
     void receive_logderiv_commitments();

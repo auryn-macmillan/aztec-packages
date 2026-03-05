@@ -78,7 +78,7 @@ TEST_F(MockVerifierInputsTest, MockMegaOinkProofSize)
 {
     using Flavor = MegaFlavor;
     using Builder = MegaCircuitBuilder;
-    constexpr size_t OINK_LENGTH = ProofLength::Oink<Flavor>::LENGTH_WITHOUT_PUB_INPUTS;
+    constexpr size_t OINK_LENGTH = ProofLength::Oink<Flavor>::LENGTH_WITHOUT_PUB_INPUTS();
 
     HonkProof app_proof = create_mock_oink_proof<Flavor, stdlib::recursion::honk::AppIO>();
     EXPECT_EQ(app_proof.size(), OINK_LENGTH + stdlib::recursion::honk::AppIO::PUBLIC_INPUTS_SIZE);
@@ -99,19 +99,19 @@ TEST_F(MockVerifierInputsTest, MockUltraOinkProofSize)
         using Flavor = UltraFlavor;
         using IO = stdlib::recursion::honk::DefaultIO<Flavor::CircuitBuilder>;
         HonkProof proof = create_mock_oink_proof<Flavor, IO>();
-        EXPECT_EQ(proof.size(), ProofLength::Oink<Flavor>::LENGTH_WITHOUT_PUB_INPUTS + IO::PUBLIC_INPUTS_SIZE);
+        EXPECT_EQ(proof.size(), ProofLength::Oink<Flavor>::LENGTH_WITHOUT_PUB_INPUTS() + IO::PUBLIC_INPUTS_SIZE);
     }
     {
         using Flavor = UltraZKFlavor;
         using IO = stdlib::recursion::honk::DefaultIO<Flavor::CircuitBuilder>;
         HonkProof proof = create_mock_oink_proof<Flavor, IO>();
-        EXPECT_EQ(proof.size(), ProofLength::Oink<Flavor>::LENGTH_WITHOUT_PUB_INPUTS + IO::PUBLIC_INPUTS_SIZE);
+        EXPECT_EQ(proof.size(), ProofLength::Oink<Flavor>::LENGTH_WITHOUT_PUB_INPUTS() + IO::PUBLIC_INPUTS_SIZE);
     }
     {
         using Flavor = UltraFlavor;
         using IO = stdlib::recursion::honk::RollupIO;
         HonkProof proof = create_mock_oink_proof<Flavor, IO>();
-        EXPECT_EQ(proof.size(), ProofLength::Oink<Flavor>::LENGTH_WITHOUT_PUB_INPUTS + IO::PUBLIC_INPUTS_SIZE);
+        EXPECT_EQ(proof.size(), ProofLength::Oink<Flavor>::LENGTH_WITHOUT_PUB_INPUTS() + IO::PUBLIC_INPUTS_SIZE);
     }
 }
 

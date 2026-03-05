@@ -33,11 +33,20 @@ template <typename Flavor> struct CodecConstants {
  * @brief Computes Oink proof length from flavor traits.
  * @details Oink sends witness commitments (W_L, W_R, W_O, etc.).
  *          For ZK flavors, NUM_WITNESS_ENTITIES includes the Gemini masking polynomial commitment.
+ *          For multi-phase circuits, additional phase barrier commitments are included.
  */
 template <typename Flavor> struct Oink : CodecConstants<Flavor> {
     using CodecConstants<Flavor>::num_frs_in_comm;
 
-    static constexpr size_t LENGTH_WITHOUT_PUB_INPUTS = Flavor::NUM_WITNESS_ENTITIES * num_frs_in_comm;
+    static constexpr size_t BASE_LENGTH_WITHOUT_PUB_INPUTS = Flavor::NUM_WITNESS_ENTITIES * num_frs_in_comm;
+
+    /// @brief Oink proof length including phase barrier commitments.
+    /// @param num_phases Number of phase barriers (0 for legacy single-phase circuits).
+    ///        Each phase barrier adds one commitment (a G1 point) to the proof.
+    static constexpr size_t LENGTH_WITHOUT_PUB_INPUTS(size_t num_phases = 0)
+    {
+        return BASE_LENGTH_WITHOUT_PUB_INPUTS + num_phases * num_frs_in_comm;
+    }
 };
 
 /**
@@ -98,9 +107,9 @@ template <typename Flavor> struct Shplemini : CodecConstants<Flavor> {
  *          Note: IPA proof is handled separately for rollup flavors (appended by prover, split by verifier).
  */
 template <typename Flavor> struct Honk {
-    static constexpr size_t LENGTH_WITHOUT_PUB_INPUTS(size_t log_n)
+    static constexpr size_t LENGTH_WITHOUT_PUB_INPUTS(size_t log_n, size_t num_phases = 0)
     {
-        return Oink<Flavor>::LENGTH_WITHOUT_PUB_INPUTS + Sumcheck<Flavor>::LENGTH(log_n) +
+        return Oink<Flavor>::LENGTH_WITHOUT_PUB_INPUTS(num_phases) + Sumcheck<Flavor>::LENGTH(log_n) +
                Shplemini<Flavor>::LENGTH(log_n);
     }
 
@@ -108,20 +117,22 @@ template <typename Flavor> struct Honk {
      * @brief Derive num_public_inputs from proof size.
      * @param proof_size Total proof size in field elements
      * @param log_n Log of circuit size (VIRTUAL_LOG_N for padded, vk->log_circuit_size for non-padded)
+     * @param num_phases Number of phase barriers (0 for legacy single-phase circuits)
      */
-    static constexpr size_t derive_num_public_inputs(size_t proof_size, size_t log_n)
+    static constexpr size_t derive_num_public_inputs(size_t proof_size, size_t log_n, size_t num_phases = 0)
     {
-        return proof_size - LENGTH_WITHOUT_PUB_INPUTS(log_n);
+        return proof_size - LENGTH_WITHOUT_PUB_INPUTS(log_n, num_phases);
     }
 
     /**
      * @brief Expected proof size for API-level validation (excludes user public inputs).
      * @details Computes: IO::PUBLIC_INPUTS_SIZE + Honk proof + IPA proof (if IO::HasIPA)
      * @tparam IO The IO type (DefaultIO, RollupIO, etc.)
+     * @param num_phases Number of phase barriers (0 for legacy single-phase circuits)
      */
-    template <typename IO> static constexpr size_t expected_proof_size(size_t log_n)
+    template <typename IO> static constexpr size_t expected_proof_size(size_t log_n, size_t num_phases = 0)
     {
-        size_t size = IO::PUBLIC_INPUTS_SIZE + LENGTH_WITHOUT_PUB_INPUTS(log_n);
+        size_t size = IO::PUBLIC_INPUTS_SIZE + LENGTH_WITHOUT_PUB_INPUTS(log_n, num_phases);
         if constexpr (IO::HasIPA) {
             size += IPA_PROOF_LENGTH;
         }
@@ -136,14 +147,14 @@ template <typename Flavor> struct Honk {
  *          Note: gate challenge is derived via get_dyadic_powers_of_challenge, not sent.
  */
 template <typename Flavor> struct HypernovaInstanceToAccum {
-    static constexpr size_t LENGTH_WITHOUT_PUB_INPUTS(size_t log_n)
+    static constexpr size_t LENGTH_WITHOUT_PUB_INPUTS(size_t log_n, size_t num_phases = 0)
     {
-        return Oink<Flavor>::LENGTH_WITHOUT_PUB_INPUTS + Sumcheck<Flavor>::LENGTH(log_n);
+        return Oink<Flavor>::LENGTH_WITHOUT_PUB_INPUTS(num_phases) + Sumcheck<Flavor>::LENGTH(log_n);
     }
 
-    static constexpr size_t derive_num_public_inputs(size_t proof_size, size_t log_n)
+    static constexpr size_t derive_num_public_inputs(size_t proof_size, size_t log_n, size_t num_phases = 0)
     {
-        return proof_size - LENGTH_WITHOUT_PUB_INPUTS(log_n);
+        return proof_size - LENGTH_WITHOUT_PUB_INPUTS(log_n, num_phases);
     }
 };
 
@@ -173,15 +184,15 @@ template <typename Flavor> struct MultilinearBatching : CodecConstants<Flavor> {
  * @tparam BatchingFlavor The batching flavor (e.g., MultilinearBatchingFlavor)
  */
 template <typename Flavor, typename BatchingFlavor> struct HypernovaFolding {
-    static constexpr size_t LENGTH_WITHOUT_PUB_INPUTS(size_t log_n)
+    static constexpr size_t LENGTH_WITHOUT_PUB_INPUTS(size_t log_n, size_t num_phases = 0)
     {
-        return HypernovaInstanceToAccum<Flavor>::LENGTH_WITHOUT_PUB_INPUTS(log_n) +
+        return HypernovaInstanceToAccum<Flavor>::LENGTH_WITHOUT_PUB_INPUTS(log_n, num_phases) +
                MultilinearBatching<BatchingFlavor>::LENGTH;
     }
 
-    static constexpr size_t derive_num_public_inputs(size_t proof_size, size_t log_n)
+    static constexpr size_t derive_num_public_inputs(size_t proof_size, size_t log_n, size_t num_phases = 0)
     {
-        return proof_size - LENGTH_WITHOUT_PUB_INPUTS(log_n);
+        return proof_size - LENGTH_WITHOUT_PUB_INPUTS(log_n, num_phases);
     }
 };
 

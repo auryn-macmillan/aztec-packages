@@ -140,15 +140,25 @@ typename UltraVerifier_<Flavor, IO>::ReductionResult UltraVerifier_<Flavor, IO>:
     // Compute log_n first (needed for proof layout calculation)
     const size_t log_n = compute_log_n();
 
+    // Get num_phases from VK for multi-phase proof layout
+    const size_t num_phases = [&]() {
+        auto vk = verifier_instance->get_vk();
+        if constexpr (IsRecursiveFlavor<Flavor>) {
+            return static_cast<size_t>(vk->num_phases.get_value());
+        } else {
+            return static_cast<size_t>(vk->num_phases);
+        }
+    }();
+
     // Guard against proof size underflow before deriving num_public_inputs
-    const size_t min_proof_size = ProofLength::Honk<Flavor>::LENGTH_WITHOUT_PUB_INPUTS(log_n);
+    const size_t min_proof_size = ProofLength::Honk<Flavor>::LENGTH_WITHOUT_PUB_INPUTS(log_n, num_phases);
     BB_ASSERT_GTE(proof.size(),
                   min_proof_size,
                   "Proof size too small. Got " + std::to_string(proof.size()) + " field elements, but need at least " +
                       std::to_string(min_proof_size) + " (excluding public inputs) for log_n=" + std::to_string(log_n));
 
     // Derive num_public_inputs from proof size using centralized proof layout
-    const size_t num_public_inputs = ProofLength::Honk<Flavor>::derive_num_public_inputs(proof.size(), log_n);
+    const size_t num_public_inputs = ProofLength::Honk<Flavor>::derive_num_public_inputs(proof.size(), log_n, num_phases);
 
     OinkVerifier<Flavor> oink_verifier{ verifier_instance, transcript, num_public_inputs };
     oink_verifier.verify();

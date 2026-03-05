@@ -27,6 +27,7 @@ template <typename Flavor> void OinkVerifier<Flavor>::verify()
         verifier_instance->gemini_masking_commitment =
             transcript->template receive_from_prover<Commitment>("Gemini:masking_poly_comm");
     }
+    receive_phase_barrier_commitments();
     receive_wire_commitments();
     receive_lookup_counts_and_w4_commitments();
     receive_logderiv_commitments();
@@ -71,6 +72,63 @@ template <typename Flavor> void OinkVerifier<Flavor>::receive_vk_hash_and_public
         public_inputs.emplace_back(public_input_i);
     }
     verifier_instance->public_inputs = std::move(public_inputs);
+}
+
+/**
+ * @brief Receive phase barrier commitments and derive Fiat-Shamir challenges.
+ *
+ * @details Mirrors OinkProver::commit_to_phase_barriers(). For each phase barrier
+ * (ordered by phase_id):
+ *   1. Receive the commitment from the prover via the transcript
+ *   2. Squeeze challenge(s) from the transcript using the same labels as the prover
+ *
+ * The number of phases and per-phase challenge counts are stored in the VK.
+ * For single-phase circuits (num_phases == 0), this is a no-op.
+ *
+ * For recursive flavors, the loop counts are extracted via .get_value() to obtain
+ * native values — the transcript operations themselves must occur a fixed number of
+ * times regardless of the circuit's runtime values.
+ */
+template <typename Flavor> void OinkVerifier<Flavor>::receive_phase_barrier_commitments()
+{
+    auto vk = verifier_instance->get_vk();
+
+    // Extract native values for loop counts. For recursive flavors, use .get_value().
+    size_t num_phases;
+    uint64_t packed_counts;
+    if constexpr (IsRecursiveFlavor<Flavor>) {
+        num_phases = static_cast<size_t>(vk->num_phases.get_value());
+        packed_counts = static_cast<uint64_t>(vk->phase_challenge_counts_packed.get_value());
+    } else {
+        num_phases = static_cast<size_t>(vk->num_phases);
+        packed_counts = static_cast<uint64_t>(vk->phase_challenge_counts_packed);
+    }
+
+    if (num_phases == 0) {
+        return;
+    }
+
+    auto challenge_counts = unpack_phase_challenge_counts(packed_counts, num_phases);
+
+    for (size_t phase_id = 0; phase_id < num_phases; ++phase_id) {
+        // Receive the phase barrier commitment from the prover
+        const std::string commitment_label = "PhaseBarrier:commitment_" + std::to_string(phase_id);
+        [[maybe_unused]] auto commitment =
+            transcript->template receive_from_prover<Commitment>(commitment_label);
+
+        // Squeeze the same challenge(s) the prover squeezed
+        const size_t num_challenges = challenge_counts[phase_id];
+        if (num_challenges == 1) {
+            const std::string challenge_label = "PhaseBarrier:challenge_" + std::to_string(phase_id);
+            [[maybe_unused]] auto challenge = transcript->template get_challenge<FF>(challenge_label);
+        } else {
+            for (size_t j = 0; j < num_challenges; ++j) {
+                const std::string challenge_label =
+                    "PhaseBarrier:challenge_" + std::to_string(phase_id) + "_" + std::to_string(j);
+                [[maybe_unused]] auto challenge = transcript->template get_challenge<FF>(challenge_label);
+            }
+        }
+    }
 }
 
 /**

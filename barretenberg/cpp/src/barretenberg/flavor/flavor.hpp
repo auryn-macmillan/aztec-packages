@@ -68,14 +68,49 @@ namespace bb {
 
 // ===== Trace metadata & precomputed data =====
 
+/// Maximum number of phase barriers supported per circuit.
+/// Each phase barrier can derive up to 255 challenges (packed as uint8 in a uint64).
+static constexpr size_t MAX_PHASE_BARRIERS = 8;
+
+/// Pack per-phase challenge counts into a single uint64_t.
+/// Each count occupies 8 bits; phase 0 in bits [0..7], phase 1 in bits [8..15], etc.
+/// Supports up to MAX_PHASE_BARRIERS=8 phases with up to 255 challenges each.
+inline uint64_t pack_phase_challenge_counts(const std::vector<size_t>& counts)
+{
+    ASSERT(counts.size() <= MAX_PHASE_BARRIERS);
+    uint64_t packed = 0;
+    for (size_t i = 0; i < counts.size(); ++i) {
+        ASSERT(counts[i] > 0 && counts[i] <= 255);
+        packed |= (static_cast<uint64_t>(counts[i]) & 0xFF) << (i * 8);
+    }
+    return packed;
+}
+
+/// Unpack per-phase challenge counts from a packed uint64_t.
+/// Returns a vector of length num_phases, each entry in [1..255].
+inline std::vector<size_t> unpack_phase_challenge_counts(uint64_t packed, size_t num_phases)
+{
+    ASSERT(num_phases <= MAX_PHASE_BARRIERS);
+    std::vector<size_t> counts(num_phases);
+    for (size_t i = 0; i < num_phases; ++i) {
+        counts[i] = static_cast<size_t>((packed >> (i * 8)) & 0xFF);
+    }
+    return counts;
+}
+
 /**
  * @brief Dyadic trace size and public inputs metadata; Common between prover and verifier keys
  */
 struct MetaData {
-    static constexpr size_t NUM_FIELDS = 3;
+    static constexpr size_t NUM_FIELDS = 5;
     size_t dyadic_size = 0; // power-of-2 size of the execution trace
     size_t num_public_inputs = 0;
     size_t pub_inputs_offset = 0;
+    size_t num_phases = 0; // number of phase barriers; 0 means single-phase (legacy)
+    // Packed per-phase challenge counts. Phase i's count is in bits [i*8..(i+1)*8).
+    // Use pack_phase_challenge_counts / unpack_phase_challenge_counts to encode/decode.
+    // 0 when num_phases == 0. Required for verifier transcript replay.
+    uint64_t phase_challenge_counts_packed = 0;
 };
 
 /**
@@ -139,6 +174,8 @@ class NativeVerificationKey_ : public PrecomputedCommitments {
     uint64_t log_circuit_size = 0;
     uint64_t num_public_inputs = 0;
     uint64_t pub_inputs_offset = 0;
+    uint64_t num_phases = 0; // number of phase barriers; 0 means single-phase (legacy)
+    uint64_t phase_challenge_counts_packed = 0; // packed per-phase challenge counts (8 bits each)
     bool operator==(const NativeVerificationKey_&) const = default;
 
 #ifndef NDEBUG
@@ -160,6 +197,19 @@ class NativeVerificationKey_ : public PrecomputedCommitments {
 
         if (this->pub_inputs_offset != other.pub_inputs_offset) {
             info("Pub inputs offset mismatch: ", this->pub_inputs_offset, " vs ", other.pub_inputs_offset);
+            is_equal = false;
+        }
+
+        if (this->num_phases != other.num_phases) {
+            info("Num phases mismatch: ", this->num_phases, " vs ", other.num_phases);
+            is_equal = false;
+        }
+
+        if (this->phase_challenge_counts_packed != other.phase_challenge_counts_packed) {
+            info("Phase challenge counts packed mismatch: ",
+                 this->phase_challenge_counts_packed,
+                 " vs ",
+                 other.phase_challenge_counts_packed);
             is_equal = false;
         }
 
@@ -186,6 +236,8 @@ class NativeVerificationKey_ : public PrecomputedCommitments {
         : log_circuit_size(numeric::get_msb(precomputed.metadata.dyadic_size))
         , num_public_inputs(precomputed.metadata.num_public_inputs)
         , pub_inputs_offset(precomputed.metadata.pub_inputs_offset)
+        , num_phases(precomputed.metadata.num_phases)
+        , phase_challenge_counts_packed(precomputed.metadata.phase_challenge_counts_packed)
     {
         CommitmentKey commitment_key{ precomputed.metadata.dyadic_size };
         for (auto [polynomial, commitment] : zip_view(precomputed.polynomials, this->get_all())) {
@@ -222,6 +274,8 @@ class NativeVerificationKey_ : public PrecomputedCommitments {
         serialize(this->log_circuit_size, elements);
         serialize(this->num_public_inputs, elements);
         serialize(this->pub_inputs_offset, elements);
+        serialize(this->num_phases, elements);
+        serialize(this->phase_challenge_counts_packed, elements);
 
         for (const Commitment& commitment : this->get_all()) {
             serialize(commitment, elements);
@@ -247,6 +301,8 @@ class NativeVerificationKey_ : public PrecomputedCommitments {
         deserialize(this->log_circuit_size);
         deserialize(this->num_public_inputs);
         deserialize(this->pub_inputs_offset);
+        deserialize(this->num_phases);
+        deserialize(this->phase_challenge_counts_packed);
 
         for (Commitment& commitment : this->get_all()) {
             deserialize(commitment);
@@ -288,6 +344,8 @@ class NativeVerificationKey_ : public PrecomputedCommitments {
         tag_and_append(this->log_circuit_size);
         tag_and_append(this->num_public_inputs);
         tag_and_append(this->pub_inputs_offset);
+        tag_and_append(this->num_phases);
+        tag_and_append(this->phase_challenge_counts_packed);
 
         // Tag and serialize VK commitments. Point-at-infinity canonicalization to (0,0) is handled by
         // FrCodec::serialize_to_fields on the native path.
@@ -378,6 +436,8 @@ class StdlibVerificationKey_ : public PrecomputedCommitments {
     FF log_circuit_size;
     FF num_public_inputs;
     FF pub_inputs_offset = 0;
+    FF num_phases = 0;
+    FF phase_challenge_counts_packed = 0;
 
     bool operator==(const StdlibVerificationKey_&) const = default;
     virtual ~StdlibVerificationKey_() = default;
@@ -393,6 +453,9 @@ class StdlibVerificationKey_ : public PrecomputedCommitments {
         : log_circuit_size(FF::from_witness(builder, typename FF::native(native_key->log_circuit_size)))
         , num_public_inputs(FF::from_witness(builder, typename FF::native(native_key->num_public_inputs)))
         , pub_inputs_offset(FF::from_witness(builder, typename FF::native(native_key->pub_inputs_offset)))
+        , num_phases(FF::from_witness(builder, typename FF::native(native_key->num_phases)))
+        , phase_challenge_counts_packed(
+              FF::from_witness(builder, typename FF::native(native_key->phase_challenge_counts_packed)))
     {
 
         for (auto [commitment, native_commitment] : zip_view(this->get_all(), native_key->get_all())) {
@@ -412,6 +475,8 @@ class StdlibVerificationKey_ : public PrecomputedCommitments {
         this->log_circuit_size = Codec::template deserialize_from_frs<FF>(elements, num_frs_read);
         this->num_public_inputs = Codec::template deserialize_from_frs<FF>(elements, num_frs_read);
         this->pub_inputs_offset = Codec::template deserialize_from_frs<FF>(elements, num_frs_read);
+        this->num_phases = Codec::template deserialize_from_frs<FF>(elements, num_frs_read);
+        this->phase_challenge_counts_packed = Codec::template deserialize_from_frs<FF>(elements, num_frs_read);
 
         for (Commitment& commitment : this->get_all()) {
             commitment = Codec::template deserialize_from_frs<Commitment>(elements, num_frs_read);
@@ -440,6 +505,8 @@ class StdlibVerificationKey_ : public PrecomputedCommitments {
         this->log_circuit_size.fix_witness();
         this->num_public_inputs.fix_witness();
         this->pub_inputs_offset.fix_witness();
+        this->num_phases.fix_witness();
+        this->phase_challenge_counts_packed.fix_witness();
         for (Commitment& commitment : this->get_all()) {
             commitment.fix_witness();
         }
@@ -458,6 +525,9 @@ class StdlibVerificationKey_ : public PrecomputedCommitments {
         native_vk.log_circuit_size = static_cast<uint64_t>(this->log_circuit_size.get_value());
         native_vk.num_public_inputs = static_cast<uint64_t>(this->num_public_inputs.get_value());
         native_vk.pub_inputs_offset = static_cast<uint64_t>(this->pub_inputs_offset.get_value());
+        native_vk.num_phases = static_cast<uint64_t>(this->num_phases.get_value());
+        native_vk.phase_challenge_counts_packed =
+            static_cast<uint64_t>(this->phase_challenge_counts_packed.get_value());
         for (auto [commitment, native_commitment] : zip_view(this->get_all(), native_vk.get_all())) {
             native_commitment = commitment.get_value();
         }
@@ -490,6 +560,8 @@ class StdlibVerificationKey_ : public PrecomputedCommitments {
         append_tagged(this->log_circuit_size);
         append_tagged(this->num_public_inputs);
         append_tagged(this->pub_inputs_offset);
+        append_tagged(this->num_phases);
+        append_tagged(this->phase_challenge_counts_packed);
 
         // Tag and serialize VK commitments.
         // Note that commitments have been already deserialized and the point at infinity is constrained to (0,0)).
