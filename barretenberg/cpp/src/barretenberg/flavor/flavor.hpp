@@ -77,10 +77,10 @@ static constexpr size_t MAX_PHASE_BARRIERS = 8;
 /// Supports up to MAX_PHASE_BARRIERS=8 phases with up to 255 challenges each.
 inline uint64_t pack_phase_challenge_counts(const std::vector<size_t>& counts)
 {
-    ASSERT(counts.size() <= MAX_PHASE_BARRIERS);
+    BB_ASSERT(counts.size() <= MAX_PHASE_BARRIERS, "Too many phase barriers");
     uint64_t packed = 0;
     for (size_t i = 0; i < counts.size(); ++i) {
-        ASSERT(counts[i] > 0 && counts[i] <= 255);
+        BB_ASSERT(counts[i] > 0 && counts[i] <= 255, "Challenge count must be in [1..255]");
         packed |= (static_cast<uint64_t>(counts[i]) & 0xFF) << (i * 8);
     }
     return packed;
@@ -90,7 +90,7 @@ inline uint64_t pack_phase_challenge_counts(const std::vector<size_t>& counts)
 /// Returns a vector of length num_phases, each entry in [1..255].
 inline std::vector<size_t> unpack_phase_challenge_counts(uint64_t packed, size_t num_phases)
 {
-    ASSERT(num_phases <= MAX_PHASE_BARRIERS);
+    BB_ASSERT(num_phases <= MAX_PHASE_BARRIERS, "Too many phase barriers");
     std::vector<size_t> counts(num_phases);
     for (size_t i = 0; i < num_phases; ++i) {
         counts[i] = static_cast<size_t>((packed >> (i * 8)) & 0xFF);
