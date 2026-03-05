@@ -202,22 +202,28 @@ template <typename Flavor> void OinkProver<Flavor>::commit_to_masking_poly()
 };
 
 /**
- * @brief Commit to phase barrier witness values and derive Fiat-Shamir challenges.
+ * @brief Commit to phase barrier witness values and send commitments to the transcript.
  *
  * @details For each resolved phase barrier (ordered by phase_id):
  *   1. Construct a polynomial from the pre-resolved committed field values
  *   2. Commit to it using the circuit's KZG commitment key
- *   3. Send the commitment to the verifier via the transcript
- *   4. Squeeze challenge(s) from the transcript
+ *   3. Send the commitment to the verifier via the transcript (for binding/ordering)
  *
- * Phase barrier commitment rounds are inserted between the masking polynomial and wire
- * commitments in the Oink transcript. This ensures the derived challenges are binding:
- * the prover cannot change the committed witness values after seeing the challenge.
+ * Challenge derivation is NOT done here. Phase barrier challenges are derived via a
+ * **standalone Poseidon2 sponge hash** during ACVM witness generation (derive_phase_challenge
+ * in Rust). The soundness argument is:
+ * - The KZG commitment is binding (prover can't change committed values after proving)
+ * - The challenge is deterministically derived from the commitment via the standalone hash
+ * - Circuit constraints (Phase 2) check polynomial identities using this challenge
+ * - Sumcheck + PCS verify all circuit constraints and wire polynomial commitments
+ *
+ * The commitment is included in the transcript for two reasons:
+ * 1. It becomes part of the proof, so the verifier can reconstruct the same commitment
+ * 2. It contributes to subsequent transcript-derived challenges (eta, beta, gamma, alpha),
+ *    preventing the prover from choosing wire values that interact with phase barriers
  *
  * The committed values have already been resolved from ACIR witness indices to actual
- * field elements in _compute_prover_instance() (bbapi_ultra_honk.cpp). The OinkProver
- * uses these resolved values directly — it does NOT read from wire polynomials, because
- * ACIR witness indices do not map directly to wire polynomial indices.
+ * field elements in _compute_prover_instance() (bbapi_ultra_honk.cpp).
  *
  * For single-phase circuits (no phase barriers), this is a no-op.
  */
@@ -237,25 +243,10 @@ template <typename Flavor> void OinkProver<Flavor>::commit_to_phase_barriers()
             phase_poly.at(i) = barrier.committed_values[i];
         }
 
-        // Commit to the phase barrier polynomial using KZG
+        // Commit to the phase barrier polynomial using KZG and send to verifier
         const std::string label = "PhaseBarrier:commitment_" + std::to_string(barrier.phase_id);
         auto phase_commitment = commitment_key.commit(phase_poly);
         transcript->send_to_verifier(label, phase_commitment);
-
-        // Derive challenge(s) for this phase barrier.
-        // We don't need to store the challenge values — they were already injected into the
-        // witness during ACVM execution via derive_phase_challenge. The prover just needs to
-        // ensure the transcript state matches what the verifier will compute.
-        if (barrier.num_challenge_outputs == 1) {
-            const std::string challenge_label = "PhaseBarrier:challenge_" + std::to_string(barrier.phase_id);
-            [[maybe_unused]] auto challenge = transcript->template get_challenge<FF>(challenge_label);
-        } else {
-            for (size_t j = 0; j < barrier.num_challenge_outputs; ++j) {
-                const std::string challenge_label =
-                    "PhaseBarrier:challenge_" + std::to_string(barrier.phase_id) + "_" + std::to_string(j);
-                [[maybe_unused]] auto challenge = transcript->template get_challenge<FF>(challenge_label);
-            }
-        }
     }
 }
 

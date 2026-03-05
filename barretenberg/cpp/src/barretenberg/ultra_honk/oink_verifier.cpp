@@ -75,17 +75,26 @@ template <typename Flavor> void OinkVerifier<Flavor>::receive_vk_hash_and_public
 }
 
 /**
- * @brief Receive phase barrier commitments and derive Fiat-Shamir challenges.
+ * @brief Receive phase barrier commitments from the prover.
  *
  * @details Mirrors OinkProver::commit_to_phase_barriers(). For each phase barrier
- * (ordered by phase_id):
- *   1. Receive the commitment from the prover via the transcript
- *   2. Squeeze challenge(s) from the transcript using the same labels as the prover
+ * (ordered by phase_id), receives the commitment from the prover via the transcript.
  *
- * The number of phases and per-phase challenge counts are stored in the VK.
- * For single-phase circuits (num_phases == 0), this is a no-op.
+ * Challenge derivation is NOT done here. Phase barrier challenges are derived via a
+ * standalone Poseidon2 sponge hash during ACVM witness generation, and their correctness
+ * is enforced through the circuit constraint system:
+ * - The commitment is binding (KZG) and becomes part of the proof
+ * - The challenge is deterministically derived from the commitment
+ * - Phase 2 circuit constraints check polynomial identities using the challenge
+ * - Sumcheck + PCS verify all constraints and wire polynomial commitments
  *
- * For recursive flavors, the loop counts are extracted via .get_value() to obtain
+ * The commitment is received into the transcript so it contributes to subsequent
+ * transcript-derived challenges (eta, beta, gamma, alpha).
+ *
+ * The number of phases is stored in the VK. For single-phase circuits (num_phases == 0),
+ * this is a no-op.
+ *
+ * For recursive flavors, the loop count is extracted via .get_value() to obtain
  * native values — the transcript operations themselves must occur a fixed number of
  * times regardless of the circuit's runtime values.
  */
@@ -93,41 +102,24 @@ template <typename Flavor> void OinkVerifier<Flavor>::receive_phase_barrier_comm
 {
     auto vk = verifier_instance->get_vk();
 
-    // Extract native values for loop counts. For recursive flavors, use .get_value().
+    // Extract native value for loop count. For recursive flavors, use .get_value().
     size_t num_phases;
-    uint64_t packed_counts;
     if constexpr (IsRecursiveFlavor<Flavor>) {
         num_phases = static_cast<size_t>(vk->num_phases.get_value());
-        packed_counts = static_cast<uint64_t>(vk->phase_challenge_counts_packed.get_value());
     } else {
         num_phases = static_cast<size_t>(vk->num_phases);
-        packed_counts = static_cast<uint64_t>(vk->phase_challenge_counts_packed);
     }
 
     if (num_phases == 0) {
         return;
     }
 
-    auto challenge_counts = unpack_phase_challenge_counts(packed_counts, num_phases);
-
     for (size_t phase_id = 0; phase_id < num_phases; ++phase_id) {
-        // Receive the phase barrier commitment from the prover
+        // Receive the phase barrier commitment from the prover.
+        // This absorbs the commitment into the transcript for subsequent challenge derivation.
         const std::string commitment_label = "PhaseBarrier:commitment_" + std::to_string(phase_id);
         [[maybe_unused]] auto commitment =
             transcript->template receive_from_prover<Commitment>(commitment_label);
-
-        // Squeeze the same challenge(s) the prover squeezed
-        const size_t num_challenges = challenge_counts[phase_id];
-        if (num_challenges == 1) {
-            const std::string challenge_label = "PhaseBarrier:challenge_" + std::to_string(phase_id);
-            [[maybe_unused]] auto challenge = transcript->template get_challenge<FF>(challenge_label);
-        } else {
-            for (size_t j = 0; j < num_challenges; ++j) {
-                const std::string challenge_label =
-                    "PhaseBarrier:challenge_" + std::to_string(phase_id) + "_" + std::to_string(j);
-                [[maybe_unused]] auto challenge = transcript->template get_challenge<FF>(challenge_label);
-            }
-        }
     }
 }
 

@@ -85,8 +85,15 @@ template <typename Flavor_> class ProverInstance_ {
 
     /// Set resolved phase barriers and update metadata accordingly.
     /// Sets both num_phases and the packed per-phase challenge counts.
+    /// Validates that barriers are ordered by phase_id (0, 1, 2, ...).
     void set_phase_barriers(std::vector<ResolvedPhaseBarrier>&& barriers)
     {
+        // Validate phase_id ordering: must be sequential starting from 0
+        for (size_t i = 0; i < barriers.size(); ++i) {
+            BB_ASSERT(barriers[i].phase_id == static_cast<uint32_t>(i),
+                      "Phase barriers must be ordered sequentially by phase_id (expected " + std::to_string(i) +
+                          ", got " + std::to_string(barriers[i].phase_id) + ")");
+        }
         metadata.num_phases = barriers.size();
         std::vector<size_t> counts;
         counts.reserve(barriers.size());
