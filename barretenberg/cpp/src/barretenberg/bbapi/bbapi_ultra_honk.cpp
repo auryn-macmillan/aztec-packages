@@ -32,7 +32,7 @@ Circuit _compute_circuit(std::vector<uint8_t>&& bytecode, std::vector<uint8_t>&&
 
 template <typename Flavor, typename IO>
 std::shared_ptr<ProverInstance_<Flavor>> _compute_prover_instance(std::vector<uint8_t>&& bytecode,
-                                                                   std::vector<uint8_t>&& witness)
+                                                                    std::vector<uint8_t>&& witness)
 {
     // Measure function time and debug print
     auto initial_time = std::chrono::high_resolution_clock::now();
@@ -49,34 +49,64 @@ std::shared_ptr<ProverInstance_<Flavor>> _compute_prover_instance(std::vector<ui
     // Extract phase barrier constraints before they're lost during circuit construction
     // (create_circuit consumes the AcirFormat and phase barriers produce 0 gates)
     auto phase_barrier_constraints = program.constraints.phase_barrier_constraints;
-    const auto& witness_vec = program.witness;
+    const auto num_phases_from_acir = program.constraints.num_phases;
+
+    // Validate consistency: num_phases metadata must match the actual number of phase barrier constraints
+    BB_ASSERT(static_cast<size_t>(num_phases_from_acir) == phase_barrier_constraints.size(),
+              "AcirFormat::num_phases (" + std::to_string(num_phases_from_acir) +
+                  ") does not match phase_barrier_constraints.size() (" +
+                  std::to_string(phase_barrier_constraints.size()) + ")");
+
+    // Copy witness vector by value before create_circuit, which may mutate program.
+    // This ensures we have a stable copy for phase barrier resolution.
+    auto witness_vec = program.witness;
 
     auto builder = acir_format::create_circuit<typename Flavor::CircuitBuilder>(program, metadata);
     auto prover_instance = std::make_shared<ProverInstance_<Flavor>>(builder);
 
     // Resolve phase barrier witness indices to actual field values and inject into prover instance.
-    // This must happen after we have the witness vector but before proving begins.
+    // For VK-only path (empty witness), we set metadata from AcirFormat directly without resolving
+    // witness values — the VK only needs num_phases and challenge counts, not actual field values.
     if (!phase_barrier_constraints.empty()) {
-        using ResolvedPhaseBarrier = typename ProverInstance_<Flavor>::ResolvedPhaseBarrier;
-        std::vector<ResolvedPhaseBarrier> resolved;
-        resolved.reserve(phase_barrier_constraints.size());
+        if (!witness_vec.empty()) {
+            // Normal proving path: resolve witness values from the witness vector
+            using ResolvedPhaseBarrier = typename ProverInstance_<Flavor>::ResolvedPhaseBarrier;
+            std::vector<ResolvedPhaseBarrier> resolved;
+            resolved.reserve(phase_barrier_constraints.size());
 
-        for (const auto& barrier : phase_barrier_constraints) {
-            ResolvedPhaseBarrier resolved_barrier;
-            resolved_barrier.phase_id = barrier.phase_id;
-            resolved_barrier.num_challenge_outputs = barrier.challenge_outputs.size();
-            resolved_barrier.committed_values.reserve(barrier.commit_witnesses.size());
+            for (const auto& barrier : phase_barrier_constraints) {
+                ResolvedPhaseBarrier resolved_barrier;
+                resolved_barrier.phase_id = barrier.phase_id;
+                resolved_barrier.num_challenge_outputs = barrier.challenge_outputs.size();
+                resolved_barrier.committed_values.reserve(barrier.commit_witnesses.size());
 
-            for (const auto& witness_idx : barrier.commit_witnesses) {
-                BB_ASSERT(witness_idx < witness_vec.size(),
-                          "PhaseBarrier commit_witness index " + std::to_string(witness_idx) +
-                              " out of range (witness size: " + std::to_string(witness_vec.size()) + ")");
-                resolved_barrier.committed_values.push_back(witness_vec[witness_idx]);
+                for (const auto& witness_idx : barrier.commit_witnesses) {
+                    BB_ASSERT(witness_idx < witness_vec.size(),
+                              "PhaseBarrier commit_witness index " + std::to_string(witness_idx) +
+                                  " out of range (witness size: " + std::to_string(witness_vec.size()) + ")");
+                    resolved_barrier.committed_values.push_back(witness_vec[witness_idx]);
+                }
+                resolved.push_back(std::move(resolved_barrier));
             }
-            resolved.push_back(std::move(resolved_barrier));
-        }
 
-        prover_instance->set_phase_barriers(std::move(resolved));
+            prover_instance->set_phase_barriers(std::move(resolved));
+        } else {
+            // VK-only path: no witness available, but we still need to set metadata
+            // (num_phases and phase_challenge_counts_packed) so the VK is correct.
+            using ResolvedPhaseBarrier = typename ProverInstance_<Flavor>::ResolvedPhaseBarrier;
+            std::vector<ResolvedPhaseBarrier> resolved;
+            resolved.reserve(phase_barrier_constraints.size());
+
+            for (const auto& barrier : phase_barrier_constraints) {
+                ResolvedPhaseBarrier resolved_barrier;
+                resolved_barrier.phase_id = barrier.phase_id;
+                resolved_barrier.num_challenge_outputs = barrier.challenge_outputs.size();
+                // committed_values left empty — VK doesn't need them
+                resolved.push_back(std::move(resolved_barrier));
+            }
+
+            prover_instance->set_phase_barriers(std::move(resolved));
+        }
     }
 
     auto final_time = std::chrono::high_resolution_clock::now();

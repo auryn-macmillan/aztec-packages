@@ -102,10 +102,15 @@ template <typename Flavor> void OinkVerifier<Flavor>::receive_phase_barrier_comm
 {
     auto vk = verifier_instance->get_vk();
 
-    // Extract native value for loop count. For recursive flavors, use .get_value().
+    // Extract native value for loop count. For recursive flavors, use .get_value()
+    // and constrain the VK's num_phases witness to match, mirroring how num_public_inputs
+    // is constrained in receive_vk_hash_and_public_inputs(). This is defense-in-depth:
+    // num_phases is already bound through the VK hash, but an explicit constraint makes
+    // the dependency clear and catches mismatches earlier.
     size_t num_phases;
     if constexpr (IsRecursiveFlavor<Flavor>) {
         num_phases = static_cast<size_t>(vk->num_phases.get_value());
+        vk->num_phases.assert_equal(FF(num_phases), "OinkVerifier: num_phases mismatch with VK");
     } else {
         num_phases = static_cast<size_t>(vk->num_phases);
     }
