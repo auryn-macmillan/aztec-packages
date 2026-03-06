@@ -494,3 +494,241 @@ TYPED_TEST(HonkRecursionConstraintTestWithoutPredicate, GateCountRootRollup)
     // Assert gate count
     EXPECT_EQ(builder.get_num_finalized_gates_inefficient(), ROOT_ROLLUP_GATE_COUNT);
 }
+
+/**
+ * @brief Test that recursive verification of a multi-phase inner proof (num_phases=1)
+ *        produces a valid outer proof that passes native verification.
+ *
+ * @details This is a standalone test (not TYPED_TEST) that creates:
+ * 1. An inner circuit with arithmetic gates, lookup gates, 2 public inputs, and DefaultIO
+ * 2. A ProverInstance with phase barriers set (num_phases=1, some dummy committed values)
+ * 3. An inner proof (453 fields due to extra phase barrier commitment)
+ * 4. An outer circuit that recursively verifies the inner proof
+ * 5. An outer proof that is natively verified
+ *
+ * This test isolates the multi-phase recursive verification code path to determine
+ * whether the PCS pairing check failure observed in the Enclave share_encryption wrapper
+ * is a barretenberg bug or an application-level issue.
+ */
+TEST(HonkRecursionConstraintMultiPhase, SingleRecursiveVerificationOfMultiPhaseProof)
+{
+    bb::srs::init_file_crs_factory(bb::srs::bb_crs_path());
+
+    using InnerFlavor = UltraFlavor;
+    using InnerBuilder = UltraCircuitBuilder;
+    using InnerProverInstance = ProverInstance_<InnerFlavor>;
+    using InnerVerificationKey = InnerFlavor::VerificationKey;
+    using InnerProver = UltraProver_<InnerFlavor>;
+    using InnerVerifier = UltraVerifier_<InnerFlavor, bb::DefaultIO>;
+    using InnerIO = bb::stdlib::recursion::honk::DefaultIO<InnerBuilder>;
+    using FF = InnerFlavor::FF;
+
+    using OuterBuilder = UltraCircuitBuilder;
+    using OuterProverInstance = ProverInstance_<UltraFlavor>;
+    using OuterVerificationKey = UltraFlavor::VerificationKey;
+    using OuterProver = UltraProver_<UltraFlavor>;
+    using OuterVerifier = UltraVerifier_<UltraFlavor, bb::DefaultIO>;
+
+    constexpr size_t NUM_PUBLIC_INPUTS = 2;
+
+    // ===== Step 1: Create the inner circuit =====
+    InnerBuilder inner_builder;
+    MockCircuits::add_arithmetic_gates(inner_builder);
+    MockCircuits::add_lookup_gates(inner_builder);
+    for (size_t idx = 0; idx < NUM_PUBLIC_INPUTS; idx++) {
+        inner_builder.add_public_variable(FF::random_element());
+    }
+    InnerIO::add_default(inner_builder);
+
+    // ===== Step 2: Create prover instance and SET PHASE BARRIERS =====
+    auto inner_prover_instance = std::make_shared<InnerProverInstance>(inner_builder);
+
+    // Create a phase barrier with some dummy committed values
+    std::vector<InnerProverInstance::ResolvedPhaseBarrier> barriers;
+    std::vector<FF> committed_values;
+    for (size_t i = 0; i < 10; ++i) {
+        committed_values.push_back(FF::random_element());
+    }
+    barriers.push_back({ .phase_id = 0, .committed_values = committed_values, .num_challenge_outputs = 1 });
+    inner_prover_instance->set_phase_barriers(std::move(barriers));
+
+    // VK must be created AFTER set_phase_barriers so metadata includes num_phases=1
+    auto inner_vk = std::make_shared<InnerVerificationKey>(inner_prover_instance->get_precomputed());
+
+    // Verify VK has num_phases=1
+    ASSERT_EQ(inner_vk->num_phases, 1) << "Inner VK should have num_phases=1";
+
+    // ===== Step 3: Prove the inner circuit =====
+    InnerProver inner_prover(inner_prover_instance, inner_vk);
+    auto inner_proof = inner_prover.construct_proof();
+
+    // The inner proof should be larger than a standard proof due to the phase barrier commitment
+    info("Inner proof size: ", inner_proof.size());
+
+    // ===== Step 3b: Verify the inner proof natively (sanity check) =====
+    {
+        auto inner_vk_and_hash = std::make_shared<InnerFlavor::VKAndHash>(inner_vk, inner_vk->hash());
+        InnerVerifier inner_verifier(inner_vk_and_hash);
+        auto inner_result = inner_verifier.verify_proof(inner_proof);
+        ASSERT_TRUE(inner_result.result) << "Inner multi-phase proof should verify natively";
+    }
+
+    // ===== Step 4: Create recursion constraint from the inner proof =====
+    WitnessVector witness_values;
+    RecursionConstraint recursion_constraint = recursion_data_to_recursion_constraint(
+        witness_values,
+        inner_proof,
+        inner_vk->to_field_elements(),
+        inner_vk->hash(),
+        bb::fr::one(), // predicate = true (constant)
+        inner_builder.num_public_inputs() - InnerIO::PUBLIC_INPUTS_SIZE, // num ACIR public inputs
+        HONK);
+
+    // ===== Step 5: Build the outer circuit =====
+    AcirFormat acir_format = constraint_to_acir_format(recursion_constraint);
+    AcirProgram program{ acir_format, witness_values };
+    ProgramMetadata metadata{};
+    auto outer_builder = create_circuit<OuterBuilder>(program, metadata);
+
+    info("Outer circuit finalized gates: ", outer_builder.get_num_finalized_gates_inefficient());
+
+    // Check the outer circuit is valid
+    ASSERT_TRUE(CircuitChecker::check(outer_builder)) << "Outer circuit should pass CircuitChecker";
+    ASSERT_FALSE(outer_builder.failed()) << "Outer builder should not have failed: " << outer_builder.err();
+
+    // ===== Step 6: Prove the outer circuit =====
+    auto outer_prover_instance = std::make_shared<OuterProverInstance>(outer_builder);
+    auto outer_vk = std::make_shared<OuterVerificationKey>(outer_prover_instance->get_precomputed());
+    OuterProver outer_prover(outer_prover_instance, outer_vk);
+    auto outer_proof = outer_prover.construct_proof();
+
+    info("Outer proof size: ", outer_proof.size());
+
+    // ===== Step 7: Natively verify the outer proof =====
+    auto outer_vk_and_hash = std::make_shared<UltraFlavor::VKAndHash>(outer_vk, outer_vk->hash());
+    OuterVerifier outer_verifier(outer_vk_and_hash);
+    auto result = outer_verifier.verify_proof(outer_proof);
+
+    EXPECT_TRUE(result.result) << "Outer proof (recursive verification of multi-phase inner proof) should verify";
+}
+
+/**
+ * @brief Test recursive verification of TWO multi-phase inner proofs in a single outer circuit.
+ *        This mirrors the Enclave share_encryption wrapper which verifies 2 inner proofs.
+ */
+TEST(HonkRecursionConstraintMultiPhase, TwoRecursiveVerificationsOfMultiPhaseProofs)
+{
+    bb::srs::init_file_crs_factory(bb::srs::bb_crs_path());
+
+    using InnerFlavor = UltraFlavor;
+    using InnerBuilder = UltraCircuitBuilder;
+    using InnerProverInstance = ProverInstance_<InnerFlavor>;
+    using InnerVerificationKey = InnerFlavor::VerificationKey;
+    using InnerProver = UltraProver_<InnerFlavor>;
+    using InnerIO = bb::stdlib::recursion::honk::DefaultIO<InnerBuilder>;
+    using FF = InnerFlavor::FF;
+
+    using OuterBuilder = UltraCircuitBuilder;
+    using OuterProverInstance = ProverInstance_<UltraFlavor>;
+    using OuterVerificationKey = UltraFlavor::VerificationKey;
+    using OuterProver = UltraProver_<UltraFlavor>;
+    using OuterVerifier = UltraVerifier_<UltraFlavor, bb::DefaultIO>;
+
+    constexpr size_t NUM_PUBLIC_INPUTS = 2;
+
+    auto create_multi_phase_inner_proof =
+        [&]() -> std::tuple<HonkProof, std::shared_ptr<InnerVerificationKey>, size_t> {
+        InnerBuilder inner_builder;
+        MockCircuits::add_arithmetic_gates(inner_builder);
+        MockCircuits::add_lookup_gates(inner_builder);
+        for (size_t idx = 0; idx < NUM_PUBLIC_INPUTS; idx++) {
+            inner_builder.add_public_variable(FF::random_element());
+        }
+        InnerIO::add_default(inner_builder);
+
+        auto prover_instance = std::make_shared<InnerProverInstance>(inner_builder);
+
+        std::vector<InnerProverInstance::ResolvedPhaseBarrier> barriers;
+        std::vector<FF> committed_values;
+        for (size_t i = 0; i < 10; ++i) {
+            committed_values.push_back(FF::random_element());
+        }
+        barriers.push_back({ .phase_id = 0, .committed_values = committed_values, .num_challenge_outputs = 1 });
+        prover_instance->set_phase_barriers(std::move(barriers));
+
+        auto vk = std::make_shared<InnerVerificationKey>(prover_instance->get_precomputed());
+        InnerProver prover(prover_instance, vk);
+        auto proof = prover.construct_proof();
+        size_t num_acir_public_inputs = inner_builder.num_public_inputs() - InnerIO::PUBLIC_INPUTS_SIZE;
+
+        return { proof, vk, num_acir_public_inputs };
+    };
+
+    // Create two independent multi-phase inner proofs
+    auto [proof1, vk1, num_pub1] = create_multi_phase_inner_proof();
+    auto [proof2, vk2, num_pub2] = create_multi_phase_inner_proof();
+
+    // Create recursion constraints for both proofs
+    std::vector<RecursionConstraint> constraints;
+    std::vector<WitnessVector> witness_vectors;
+
+    {
+        WitnessVector wv;
+        RecursionConstraint rc = recursion_data_to_recursion_constraint(
+            wv, proof1, vk1->to_field_elements(), vk1->hash(), bb::fr::one(), num_pub1, HONK);
+        constraints.push_back(rc);
+        witness_vectors.push_back(wv);
+    }
+    {
+        WitnessVector wv;
+        RecursionConstraint rc = recursion_data_to_recursion_constraint(
+            wv, proof2, vk2->to_field_elements(), vk2->hash(), bb::fr::one(), num_pub2, HONK);
+        constraints.push_back(rc);
+        witness_vectors.push_back(wv);
+    }
+
+    // Merge constraints (offset witness indices)
+    WitnessVector merged_witness;
+    auto offset_recursion_constraint = [](RecursionConstraint& c, uint32_t offset) {
+        auto shift = [&offset](std::vector<uint32_t>& indices) {
+            for (auto& idx : indices) {
+                idx += offset;
+            }
+        };
+        shift(c.key);
+        shift(c.proof);
+        shift(c.public_inputs);
+        c.key_hash += offset;
+        c.predicate.index += offset;
+    };
+
+    for (auto [constraint, witnesses] : zip_view(constraints, witness_vectors)) {
+        offset_recursion_constraint(constraint, static_cast<uint32_t>(merged_witness.size()));
+        merged_witness.insert(merged_witness.end(), witnesses.begin(), witnesses.end());
+    }
+
+    // Build outer circuit with both recursion constraints
+    AcirFormat acir_format = constraint_to_acir_format(constraints);
+    AcirProgram program{ acir_format, merged_witness };
+    ProgramMetadata metadata{};
+    auto outer_builder = create_circuit<OuterBuilder>(program, metadata);
+
+    info("Outer circuit (2 multi-phase verifications) finalized gates: ",
+         outer_builder.get_num_finalized_gates_inefficient());
+
+    ASSERT_TRUE(CircuitChecker::check(outer_builder)) << "Outer circuit should pass CircuitChecker";
+    ASSERT_FALSE(outer_builder.failed()) << "Outer builder should not have failed: " << outer_builder.err();
+
+    // Prove and verify
+    auto outer_pk = std::make_shared<OuterProverInstance>(outer_builder);
+    auto outer_vk = std::make_shared<OuterVerificationKey>(outer_pk->get_precomputed());
+    OuterProver outer_prover(outer_pk, outer_vk);
+    auto outer_proof = outer_prover.construct_proof();
+
+    auto outer_vk_and_hash = std::make_shared<UltraFlavor::VKAndHash>(outer_vk, outer_vk->hash());
+    OuterVerifier outer_verifier(outer_vk_and_hash);
+    auto result = outer_verifier.verify_proof(outer_proof);
+
+    EXPECT_TRUE(result.result)
+        << "Outer proof (recursive verification of 2 multi-phase inner proofs) should verify";
+}

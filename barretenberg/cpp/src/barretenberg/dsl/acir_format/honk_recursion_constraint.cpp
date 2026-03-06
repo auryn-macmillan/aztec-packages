@@ -12,6 +12,7 @@
 #include "barretenberg/flavor/flavor.hpp"
 #include "barretenberg/flavor/ultra_recursive_flavor.hpp"
 #include "barretenberg/flavor/ultra_zk_recursive_flavor.hpp"
+#include "barretenberg/honk/proof_length.hpp"
 #include "barretenberg/honk/proof_system/types/proof.hpp"
 #include "barretenberg/stdlib/primitives/circuit_builders/circuit_builders_fwd.hpp"
 #include "barretenberg/stdlib/special_public_inputs/special_public_inputs.hpp"
@@ -63,8 +64,8 @@ HonkRecursionConstraintOutput<typename Flavor::CircuitBuilder> create_honk_recur
 
     // Construct a Honk proof and vk with the correct number of public inputs.
     // If we are in a write vk scenario, the proof and vk are not necessarily valid
-    const auto [honk_proof_to_be_set,
-                honk_vk_to_be_set] = [&]() -> std::pair<HonkProof, std::shared_ptr<NativeVerificationKey>> {
+    auto [honk_proof_to_be_set,
+          honk_vk_to_be_set] = [&]() -> std::pair<HonkProof, std::shared_ptr<NativeVerificationKey>> {
         if (builder.is_write_vk_mode()) {
             return std::make_pair(
                 create_mock_honk_proof<NativeFlavor, StdlibIO>(/*acir_public_inputs_size=*/input.public_inputs.size()),
@@ -76,6 +77,40 @@ HonkRecursionConstraintOutput<typename Flavor::CircuitBuilder> create_honk_recur
         return construct_arbitrary_valid_honk_proof_and_vk<NativeFlavor, StdlibIO>(
             /*acir_public_inputs_size=*/input.public_inputs.size());
     }();
+
+    // If the inner circuit being verified has phase barriers, its proof contains additional
+    // commitments (one G1 point per phase barrier) that the standard mock proof does not include.
+    // These appear in the Oink section between public inputs and witness commitments. We must
+    // insert the padding at the correct position so the recursive verifier circuit parses the
+    // proof structure correctly (public_inputs | phase_barrier_comms | witness_comms | ...).
+    //
+    // Additionally, we must set num_phases on the mock VK so that the recursive OinkVerifier
+    // executes the correct number of transcript reads in receive_phase_barrier_commitments().
+    // Without this, write_vk mode would build a circuit with 0 phase barrier transcript reads
+    // (mock VK has num_phases=0), while prove mode would build a circuit with N reads (real VK
+    // has num_phases=N), causing a VK/circuit structure mismatch.
+    if (honk_proof_to_be_set.size() < proof_fields.size()) {
+        constexpr size_t num_frs_per_comm = bb::ProofLength::CodecConstants<NativeFlavor>::num_frs_in_comm;
+        const size_t deficit = proof_fields.size() - honk_proof_to_be_set.size();
+        const size_t inferred_num_phases = deficit / num_frs_per_comm;
+
+        // Update the mock VK's num_phases so the recursive verifier's transcript structure
+        // matches between write_vk and prove modes.
+        honk_vk_to_be_set->num_phases = inferred_num_phases;
+
+        // Insertion point: right after all public inputs (ACIR + bb special public inputs)
+        const size_t num_pub_inputs = input.public_inputs.size() + StdlibIO::PUBLIC_INPUTS_SIZE;
+        std::vector<bb::fr> padding;
+        populate_field_elements_for_mock_commitments(padding, inferred_num_phases);
+        // If deficit is not an exact multiple of commitment size, pad remaining with zeros
+        while (padding.size() < deficit) {
+            padding.emplace_back(bb::fr::zero());
+        }
+        honk_proof_to_be_set.insert(
+            honk_proof_to_be_set.begin() + static_cast<ptrdiff_t>(num_pub_inputs),
+            padding.begin(),
+            padding.end());
+    }
 
     // Step 2.
     if (builder.is_write_vk_mode()) {
@@ -118,49 +153,8 @@ HonkRecursionConstraintOutput<typename Flavor::CircuitBuilder> create_honk_recur
     RecursiveVerifier verifier(vk_and_hash);
     UltraRecursiveVerifierOutput<Builder> verifier_output = verifier.verify_proof(proof_fields);
 
-#ifndef NDEBUG
-    native_verification_debug<Flavor, IO>(vkey, vk_hash.get_value(), proof_fields);
-#endif
-
     return verifier_output;
 }
-
-#ifndef NDEBUG
-/**
- * @brief Natively verify the stdlib proof for debugging
- */
-template <typename Flavor, typename IO>
-void native_verification_debug(const std::shared_ptr<typename Flavor::VerificationKey> vkey,
-                               const typename Flavor::NativeFlavor::FF vkey_hash,
-                               const bb::stdlib::Proof<typename Flavor::CircuitBuilder>& proof_fields)
-{
-    using NativeVerificationKey = typename Flavor::NativeFlavor::VerificationKey;
-    // Use RollupIO for native verification if IO::HasIPA is true, otherwise DefaultIO
-    using NativeIO = std::conditional_t<IO::HasIPA, bb::RollupIO, bb::DefaultIO>;
-
-    auto native_vkey = std::make_shared<NativeVerificationKey>(vkey->get_value());
-    auto native_vk_and_hash = std::make_shared<typename Flavor::NativeFlavor::VKAndHash>(native_vkey, vkey_hash);
-    const bool vkey_and_hash_match = native_vkey->hash() == vkey_hash;
-    HonkProof native_proof = proof_fields.get_value();
-
-    UltraVerifier_<typename Flavor::NativeFlavor, NativeIO> native_verifier(native_vk_and_hash);
-    bool is_valid_proof = native_verifier.verify_proof(native_proof).result;
-
-    info("===== HONK RECURSION CONSTRAINT DEBUG INFO =====");
-    std::string flavor;
-    if constexpr (IO::HasIPA) {
-        flavor = "Ultra Flavor with IPA (Rollup)";
-    } else if constexpr (Flavor::HasZK) {
-        flavor = "Ultra ZK Flavor";
-    } else {
-        flavor = "Ultra Flavor";
-    }
-    info("Flavor used: ", flavor);
-    info("Honk recursion constraint: native vk hash matches witness vk hash: ", vkey_and_hash_match ? "true" : "false");
-    info("Honk recursion constraint: input proof verifies natively: ", is_valid_proof ? "true" : "false");
-    info("===== END OF HONK RECURSION CONSTRAINT DEBUG INFO =====");
-}
-#endif
 
 #define INSTANTIATE_HONK_RECURSION_CONSTRAINT(Flavor, IO)                                                              \
     template HonkRecursionConstraintOutput<typename Flavor::CircuitBuilder>                                            \
@@ -178,25 +172,5 @@ INSTANTIATE_HONK_RECURSION_CONSTRAINT(UltraZKRecursiveFlavor_<UltraCircuitBuilde
                                       stdlib::recursion::honk::DefaultIO<UltraCircuitBuilder>)
 
 #undef INSTANTIATE_HONK_RECURSION_CONSTRAINT
-
-#ifndef NDEBUG
-#define INSTANTIATE_NATIVE_VERIFICATION_DEBUG(Flavor, IO)                                                              \
-    template void native_verification_debug<Flavor, IO>(const std::shared_ptr<typename Flavor::VerificationKey>,       \
-                                                        const typename Flavor::NativeFlavor::FF vkey_hash,             \
-                                                        const bb::stdlib::Proof<typename Flavor::CircuitBuilder>&);
-
-INSTANTIATE_NATIVE_VERIFICATION_DEBUG(UltraRecursiveFlavor_<UltraCircuitBuilder>,
-                                      stdlib::recursion::honk::DefaultIO<UltraCircuitBuilder>)
-INSTANTIATE_NATIVE_VERIFICATION_DEBUG(UltraRecursiveFlavor_<UltraCircuitBuilder>, stdlib::recursion::honk::RollupIO)
-INSTANTIATE_NATIVE_VERIFICATION_DEBUG(UltraRecursiveFlavor_<MegaCircuitBuilder>,
-                                      stdlib::recursion::honk::DefaultIO<MegaCircuitBuilder>)
-INSTANTIATE_NATIVE_VERIFICATION_DEBUG(UltraZKRecursiveFlavor_<MegaCircuitBuilder>,
-                                      stdlib::recursion::honk::DefaultIO<MegaCircuitBuilder>)
-INSTANTIATE_NATIVE_VERIFICATION_DEBUG(UltraZKRecursiveFlavor_<UltraCircuitBuilder>,
-                                      stdlib::recursion::honk::DefaultIO<UltraCircuitBuilder>)
-
-#undef INSTANTIATE_NATIVE_VERIFICATION_DEBUG
-
-#endif
 
 } // namespace acir_format

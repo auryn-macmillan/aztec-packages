@@ -1,9 +1,15 @@
 // Constants for UltraHonk recursive verifier inputs
 pub global PROOF_TYPE_HONK: u32 = 0; // identifier for UltraHonk verfier
 pub global RECURSIVE_PROOF_LENGTH: u32 = 449;
-pub global ULTRA_VK_LENGTH_IN_FIELDS: u32 = 115;
+pub global ULTRA_VK_LENGTH_IN_FIELDS: u32 = 117;
+
+// Multi-phase proof support: each phase barrier adds one G1 commitment (4 field elements) to the proof.
+// Use RECURSIVE_PROOF_LENGTH_WITH_PHASES(n) = RECURSIVE_PROOF_LENGTH + n * NUM_FRS_PER_COMMITMENT.
+pub global NUM_FRS_PER_COMMITMENT: u32 = 4;
+pub global RECURSIVE_PROOF_LENGTH_1_PHASE: u32 = RECURSIVE_PROOF_LENGTH + NUM_FRS_PER_COMMITMENT;
 
 pub type UltraHonkProof = [Field; RECURSIVE_PROOF_LENGTH];
+pub type UltraHonkProof1Phase = [Field; RECURSIVE_PROOF_LENGTH_1_PHASE];
 pub type UltraHonkVerificationKey = [Field; ULTRA_VK_LENGTH_IN_FIELDS];
 
 // Constants for Rollup-UltraHonk recursive verifier inputs (N.B. this is equivalent to UH plus IPA claim and proof)
@@ -28,6 +34,25 @@ pub type UltraHonkZKProof = [Field; RECURSIVE_ZK_PROOF_LENGTH];
 pub fn verify_honk_proof_non_zk<let N: u32>(
     verification_key: UltraHonkVerificationKey,
     proof: UltraHonkProof,
+    public_inputs: [Field; N],
+    key_hash: Field, // Hash of the verification key
+) {
+    std::verify_proof_with_type(
+        verification_key,
+        proof,
+        public_inputs,
+        key_hash,
+        PROOF_TYPE_HONK,
+    );
+}
+
+// Verifies a non-zero-knowledge UltraHonk proof from a multi-phase circuit (1 phase barrier).
+//
+// Multi-phase proofs are 4 field elements larger than standard proofs because each phase barrier
+// adds one G1 commitment to the proof. Use this for inner circuits that use std::phase::challenge().
+pub fn verify_honk_proof_non_zk_1phase<let N: u32>(
+    verification_key: UltraHonkVerificationKey,
+    proof: UltraHonkProof1Phase,
     public_inputs: [Field; N],
     key_hash: Field, // Hash of the verification key
 ) {
