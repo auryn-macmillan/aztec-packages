@@ -108,11 +108,35 @@ template <typename Flavor> void OinkVerifier<Flavor>::receive_phase_barrier_comm
     // num_phases is already bound through the VK hash, but an explicit constraint makes
     // the dependency clear and catches mismatches earlier.
     size_t num_phases;
+    uint64_t packed_challenge_counts;
     if constexpr (IsRecursiveFlavor<Flavor>) {
         num_phases = static_cast<size_t>(vk->num_phases.get_value());
         vk->num_phases.assert_equal(FF(num_phases), "OinkVerifier: num_phases mismatch with VK");
+
+        packed_challenge_counts = static_cast<uint64_t>(vk->phase_challenge_counts_packed.get_value());
+        vk->phase_challenge_counts_packed.assert_equal(
+            FF(packed_challenge_counts), "OinkVerifier: phase_challenge_counts_packed mismatch with VK");
     } else {
         num_phases = static_cast<size_t>(vk->num_phases);
+        packed_challenge_counts = static_cast<uint64_t>(vk->phase_challenge_counts_packed);
+    }
+
+    BB_ASSERT(num_phases <= MAX_PHASE_BARRIERS,
+              "OinkVerifier: VK num_phases exceeds MAX_PHASE_BARRIERS (" + std::to_string(num_phases) + " > " +
+                  std::to_string(MAX_PHASE_BARRIERS) + ")");
+
+    if (num_phases == 0) {
+        BB_ASSERT_EQ(packed_challenge_counts,
+                     0ULL,
+                     "OinkVerifier: phase_challenge_counts_packed must be 0 when num_phases == 0");
+    } else {
+        const auto challenge_counts = unpack_phase_challenge_counts(packed_challenge_counts, num_phases);
+        BB_ASSERT_EQ(challenge_counts.size(), num_phases, "OinkVerifier: unpacked phase challenge count size mismatch");
+        for (size_t i = 0; i < challenge_counts.size(); ++i) {
+            BB_ASSERT(challenge_counts[i] > 0,
+                      "OinkVerifier: phase_challenge_counts_packed contains zero challenge count at phase " +
+                          std::to_string(i));
+        }
     }
 
     if (num_phases == 0) {

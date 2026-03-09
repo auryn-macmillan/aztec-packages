@@ -92,6 +92,10 @@ HonkRecursionConstraintOutput<typename Flavor::CircuitBuilder> create_honk_recur
     if (honk_proof_to_be_set.size() < proof_fields.size()) {
         constexpr size_t num_frs_per_comm = bb::ProofLength::CodecConstants<NativeFlavor>::num_frs_in_comm;
         const size_t deficit = proof_fields.size() - honk_proof_to_be_set.size();
+        BB_ASSERT(deficit % num_frs_per_comm == 0,
+                  "Invalid proof-size deficit for phase barrier mock padding: deficit=" +
+                      std::to_string(deficit) +
+                      " is not divisible by commitment field width=" + std::to_string(num_frs_per_comm));
         const size_t inferred_num_phases = deficit / num_frs_per_comm;
 
         // Update the mock VK's num_phases so the recursive verifier's transcript structure

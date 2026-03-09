@@ -189,12 +189,22 @@ bool _verify(const std::vector<uint8_t>& vk_bytes,
     }
 
     std::shared_ptr<VerificationKey> vk = std::make_shared<VerificationKey>(from_buffer<VerificationKey>(vk_bytes));
+
+    // Validate phase metadata from untrusted VK bytes before using it in proof sizing/transcript loops.
+    const size_t num_phases = static_cast<size_t>(vk->num_phases);
+    if (num_phases > MAX_PHASE_BARRIERS) {
+        info("Proof verification failed: invalid VK num_phases. Max supported ",
+             MAX_PHASE_BARRIERS,
+             ", got ",
+             num_phases);
+        return false;
+    }
+
     auto vk_and_hash = std::make_shared<VKAndHash>(vk);
     Verifier verifier{ vk_and_hash };
 
     // Validate proof size (num_phases from VK affects expected proof length)
     const size_t log_n = verifier.compute_log_n();
-    const size_t num_phases = static_cast<size_t>(vk->num_phases);
     const size_t expected_size = ProofLength::Honk<Flavor>::template expected_proof_size<IO>(log_n, num_phases);
     if (proof.size() != expected_size) {
         info("Proof verification failed: invalid proof size. Expected ", expected_size, ", got ", proof.size());

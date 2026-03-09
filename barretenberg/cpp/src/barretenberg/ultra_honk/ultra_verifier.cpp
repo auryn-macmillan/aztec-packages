@@ -149,6 +149,9 @@ typename UltraVerifier_<Flavor, IO>::ReductionResult UltraVerifier_<Flavor, IO>:
             return static_cast<size_t>(vk->num_phases);
         }
     }();
+    BB_ASSERT(num_phases <= MAX_PHASE_BARRIERS,
+              "UltraVerifier: VK num_phases exceeds MAX_PHASE_BARRIERS (" + std::to_string(num_phases) + " > " +
+                  std::to_string(MAX_PHASE_BARRIERS) + ")");
 
     // Guard against proof size underflow before deriving num_public_inputs
     const size_t min_proof_size = ProofLength::Honk<Flavor>::LENGTH_WITHOUT_PUB_INPUTS(log_n, num_phases);
